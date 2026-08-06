@@ -494,6 +494,19 @@ void FPDCommunity::slot_removed(uint32_t finger)
     // UI shows it as deleted -- so confirm by re-enumerating before dropping
     // the name. Verification is deliberately fail-closed: a credential is only
     // reported removed once it has been observed to be gone.
+    // A HAL may follow the per-template callback with a terminating
+    // onRemoved(fid=0, remaining=0). Verification for this request is already
+    // in flight at that point, and starting a second round would race the
+    // first: the in-flight enumerate() resets the authoritative flag, the
+    // pending enumerated() then lands in finishRemoval() before any callback
+    // has arrived, and the request is failed even though the template did go.
+    // One verification per request is enough.
+    if (m_verifyingRemoval) {
+        qDebug() << Q_FUNC_INFO << "verification already in flight; ignoring"
+                 << "additional removed callback for" << finger;
+        return;
+    }
+
     m_removedFinger = finger;
     m_verifyingRemoval = true;
     m_androidFP.enumerate();
