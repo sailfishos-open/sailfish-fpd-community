@@ -53,6 +53,17 @@ AndroidFP::AndroidFP(QObject *parent) : QObject(parent), m_biometry(u_hardware_b
     fp_params.enumerate_cb = enumerate_cb;
     fp_params.context = this;
     u_hardware_biometry_setNotify(m_biometry, &fp_params);
+
+    // Fallback for HALs that stay silent when no templates are enrolled -- see
+    // the comment in enumerate(). 3 s is far longer than a real HAL needs to
+    // start reporting templates, and it only ever fires when nothing came back.
+    m_enumerateTimeout.setSingleShot(true);
+    m_enumerateTimeout.setInterval(3000);
+    connect(&m_enumerateTimeout, &QTimer::timeout, this, [this]() {
+        qWarning() << "AndroidFP: enumerate produced no callback, assuming"
+                   << m_fingers.count() << "enrolled fingerprint(s)";
+        emit enumerated();
+    });
 }
 
 QString AndroidFP::getDefaultGroupPath(uint32_t uid)
@@ -131,10 +142,31 @@ void AndroidFP::enumerate()
 {
     qDebug() << Q_FUNC_INFO;
     m_fingers.clear();
+
+    // Some fingerprint HALs never invoke the enumerate callback when there are
+    // no enrolled templates. karatep's
+    // android.hardware.biometrics.fingerprint@2.1 is one of them: on a fresh
+    // install u_hardware_biometry_enumerate() returns SYS_OK and then nothing
+    // ever arrives, so enumerateCallback() is not called, enumerated() is never
+    // emitted, and FPDCommunity stays in FPSTATE_ENUMERATING forever. The
+    // settings UI shows the fingerprint page but enrolment can never start,
+    // because every operation is gated on leaving that state.
+    //
+    // Later HIDL revisions require one callback with finger=0/remaining=0 to
+    // mark "no templates", but this vendor HAL predates that and simply stays
+    // silent.
+    //
+    // Treat silence as "no fingerprints enrolled": if nothing has arrived
+    // shortly after the call, finish the enumeration with whatever we have
+    // (normally an empty list). A HAL that does answer cancels the timer in
+    // enumerateCallback(), so this changes nothing on well-behaved devices.
+    m_enumerateTimeout.stop();
     UHardwareBiometryRequestStatus ret = u_hardware_biometry_enumerate(m_biometry);
     if (ret != SYS_OK) {
         failed(QString::fromUtf8(IntToStringRequestStatus(ret).data()));
+        return;
     }
+    m_enumerateTimeout.start();
 }
 
 void AndroidFP::clear()
@@ -156,6 +188,9 @@ QList<uint32_t> AndroidFP::fingerprints() const
 void AndroidFP::enumerateCallback(uint32_t finger, uint32_t remaining)
 {
     qDebug() << Q_FUNC_INFO << finger << remaining;
+    // The HAL answered, so the "silent HAL" fallback armed in enumerate() is
+    // not needed for this round.
+    m_enumerateTimeout.stop();
     if (finger != 0)
         m_fingers.push_back(finger);
     if (remaining == 0)
