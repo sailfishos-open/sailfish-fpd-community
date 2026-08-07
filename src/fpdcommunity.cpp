@@ -191,6 +191,15 @@ void FPDCommunity::loadFingers()
 
     QList<uint32_t> enumeratedFingers = m_androidFP.fingerprints();
 
+    // Never prune against a list that did not come from the HAL: the names are
+    // persisted, so saveFingers() would make an unknown result permanent.
+    if (!m_androidFP.enumerationAuthoritative()) {
+        qWarning() << "Enumeration unavailable; keeping" << m_fingerMap.size()
+                   << "stored finger(s) as-is and skipping reconcile";
+        qDebug() << "Loaded finger map (unreconciled):" << m_fingerMap;
+        return;
+    }
+
     //Check each of the loaded prints to ensure it was loaded from the store
     QList<uint32_t> keys = m_fingerMap.keys();
     for (int i = 0; i < keys.size(); ++i) {
@@ -472,13 +481,60 @@ void FPDCommunity::slot_acquired(int info)
 void FPDCommunity::slot_removed(uint32_t finger)
 {
     qDebug() << Q_FUNC_INFO << finger;
+
+    // onRemoved() only says the HAL considers the operation finished, not that
+    // the template left the store, so re-enumerate before dropping the name.
+    // Fail-closed: keep the entry unless it is observed to be gone.
+
+    // A terminating onRemoved(fid=0) would start a second round that races the
+    // first and fails a removal that succeeded, so verify once per request.
+    if (m_verifyingRemoval) {
+        qDebug() << Q_FUNC_INFO << "verification already in flight; ignoring"
+                 << "additional removed callback for" << finger;
+        return;
+    }
+
+    m_removedFinger = finger;
+    m_verifyingRemoval = true;
+    m_androidFP.enumerate();
+}
+
+void FPDCommunity::finishRemoval()
+{
+    m_verifyingRemoval = false;
+    const uint32_t finger = m_removedFinger;
+    m_removedFinger = 0;
+
+    if (!m_androidFP.enumerationAuthoritative()) {
+        qWarning() << Q_FUNC_INFO << "cannot confirm removal of" << finger
+                   << "- enumeration is not authoritative; keeping the entry";
+        emit ErrorInfo(QStringLiteral("Removal could not be confirmed"));
+        emit Failed();
+        setState(FPSTATE_IDLE);
+        return;
+    }
+
+    const QList<uint32_t> present = m_androidFP.fingerprints();
+    QList<uint32_t> stillPresent;
+    for (uint32_t k : (finger == 0 ? m_fingerMap.keys() : QList<uint32_t>{finger})) {
+        if (present.contains(k))
+            stillPresent.append(k);
+    }
+
+    if (!stillPresent.isEmpty()) {
+        qWarning() << Q_FUNC_INFO << "HAL reported removal but" << stillPresent
+                   << "are still enrolled; keeping them and failing the request";
+        emit ErrorInfo(QStringLiteral("Fingerprint was not removed"));
+        emit Failed();
+        setState(FPSTATE_IDLE);
+        return;
+    }
+
     if (finger != 0) {
-        QString f = m_fingerMap[finger];
-        emit Removed(f);
+        emit Removed(m_fingerMap[finger]);
         m_fingerMap.remove(finger);
     } else {
-        QStringList values = m_fingerMap.values();
-        for (auto f: values)
+        for (const QString &f : m_fingerMap.values())
             emit Removed(f);
         m_fingerMap.clear();
     }
@@ -511,6 +567,12 @@ void FPDCommunity::slot_cancelIdentify()
 void FPDCommunity::slot_enumerated()
 {
     qDebug() << Q_FUNC_INFO;
+
+    if (m_verifyingRemoval) {
+        finishRemoval();
+        return;
+    }
+
     loadFingers();
     emit ListChanged();
     setState(FPSTATE_IDLE);
