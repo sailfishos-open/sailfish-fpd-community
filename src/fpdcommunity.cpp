@@ -377,6 +377,44 @@ int FPDCommunity::Remove(const QString &finger, const QDBusMessage &message)
     return FPREPLY_STARTED;
 }
 
+int FPDCommunity::Rename(const QString &finger, const QString &newName, const QDBusMessage &message)
+{
+    const QString caller = message.service();
+    qDebug() << Q_FUNC_INFO << finger << "->" << newName << caller;
+
+    // check if busy by other client
+    if (!m_dbusCaller.isEmpty() && m_dbusCaller != caller) {
+        qWarning() << Q_FUNC_INFO << "called while busy. Caller:" << caller;
+        return FPREPLY_ALREADY_BUSY;
+    }
+
+    if (newName.isEmpty()) {
+        return FPREPLY_KEY_IS_INVALID;
+    }
+
+    // A no-op rename to the same name is allowed; a new name must not collide.
+    if (newName != finger && m_fingerMap.values().contains(newName)) {
+        return FPREPLY_KEY_ALREADY_EXISTS;
+    }
+
+    uint32_t key = 0;
+    for (auto i = m_fingerMap.constBegin(); i != m_fingerMap.constEnd(); ++i) {
+        if (i.value() == finger) {
+            key = i.key();
+            break;
+        }
+    }
+
+    if (!key) {
+        return FPREPLY_KEY_DOES_NOT_EXIST;
+    }
+
+    m_fingerMap[key] = newName;
+    saveFingers();
+    emit ListChanged();
+    return FPREPLY_STARTED;
+}
+
 void FPDCommunity::abort()
 {
     m_androidFP.cancel();
@@ -491,7 +529,14 @@ void FPDCommunity::slot_authenticated(uint32_t finger)
 {
     qDebug() << Q_FUNC_INFO << finger;
     m_cancelTimer.stop();
-    if (m_fingerMap.contains(finger)){
+    if (finger == 0) {
+        // fingerprint@2.1 reports a failed authenticate as onAuthenticated with
+        // fingerId 0. Treating an unmapped id as a successful identification of
+        // an "Unknown" finger means a non-matching finger emits Identified() and
+        // anything listening for it (device unlock) accepts it. Report a miss.
+        emit ErrorInfo(QStringLiteral("FINGER_NOT_RECOGNIZED"));
+        emit Failed();
+    } else if (m_fingerMap.contains(finger)){
         emit Identified(m_fingerMap[finger]);
     } else {
         qWarning() << "Authenticated finger was not found in the map.  Assuming name";
