@@ -491,7 +491,14 @@ void FPDCommunity::slot_authenticated(uint32_t finger)
 {
     qDebug() << Q_FUNC_INFO << finger;
     m_cancelTimer.stop();
-    if (m_fingerMap.contains(finger)){
+    if (finger == 0) {
+        // fingerprint@2.1 reports a failed authenticate as onAuthenticated with
+        // fingerId 0. Treating an unmapped id as a successful identification of
+        // an "Unknown" finger means a non-matching finger emits Identified() and
+        // anything listening for it (device unlock) accepts it. Report a miss.
+        emit ErrorInfo(QStringLiteral("FINGER_NOT_RECOGNIZED"));
+        emit Failed();
+    } else if (m_fingerMap.contains(finger)){
         emit Identified(m_fingerMap[finger]);
     } else {
         qWarning() << "Authenticated finger was not found in the map.  Assuming name";
