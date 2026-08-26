@@ -106,6 +106,7 @@ public:
     Q_INVOKABLE int Abort(const QDBusMessage &message);
     Q_INVOKABLE int Verify(const QDBusMessage &message);
     Q_INVOKABLE int Remove(const QString &finger, const QDBusMessage &message);
+    Q_INVOKABLE int Rename(const QString &finger, const QString &newName, const QDBusMessage &message);
 
     Q_SIGNAL void Added(const QString &finger);
     Q_SIGNAL void Removed(const QString &finger);
